@@ -72,40 +72,28 @@ class ServerService : Service() {
         stopSelf()
     }
 
-    /** Starts the DNS redirector, then HTTPS if a certificate is bundled, then HTTP. */
+    /**
+     * Starts the web server, which must work, and the optional helpers around
+     * it: the DNS server and HTTPS. A helper that cannot start is logged and
+     * skipped instead of stopping the web server.
+     */
     private fun startServer(): Boolean {
-        val address = wifiAddress()
-        if (address == null) {
-            ServerState.log("The phone has no Wi-Fi address, so the console cannot reach it.")
-            return false
-        }
-
-        val redirector = DnsRedirector(ownAddress = address, log = ServerState::log)
-        try {
-            redirector.start(DNS_PORT)
-        } catch (e: Exception) {
-            redirector.stop()
-            ServerState.log("Could not start the DNS server on port $DNS_PORT: ${e.message}")
-            return false
-        }
-        dns = redirector
+        startDnsIfPossible()
 
         val tlsFactory = tlsListenerFactory()
-        if (tlsFactory != null) {
-            val secure = AssetServer(assets, ServerState::log, tlsFactory)
-            if (!serveOn(secure, HTTPS_PORTS)) {
-                secure.stop()
-                stopEverything()
-                return false
-            }
-            https = secure
-        } else {
+        if (tlsFactory == null) {
             ServerState.log("cert.pem or key.pem is missing, so HTTPS is not served.")
+        } else {
+            val secure = AssetServer(assets, ServerState::log, tlsFactory)
+            if (serveOn(secure, HTTPS_PORTS, "HTTPS")) {
+                https = secure
+            } else {
+                secure.stop()
+            }
         }
 
         val plain = AssetServer(assets, ServerState::log)
-        if (!serveOn(plain, HTTP_PORTS)) {
-            plain.stop()
+        if (!serveOn(plain, HTTP_PORTS, "HTTP")) {
             stopEverything()
             return false
         }
@@ -118,20 +106,67 @@ class ServerService : Service() {
         ServerState.log(
             "Bundled files: ${count("payloads")} payloads, ${count("offsets")} offsets files, $scripts scripts",
         )
-        val port = (https ?: http)?.port ?: 0
+        // The status reports the HTTP port. The addresses listed with it are
+        // plain http:// addresses, so the HTTPS port would be the wrong one.
         ServerState.update(
-            ServerStatus(running = true, port = port, addresses = reachableAddresses(port)),
+            ServerStatus(running = true, port = plain.port, addresses = reachableAddresses(plain.port)),
         )
         return true
     }
 
+    /**
+     * Starts the DNS server on port [DNS_PORT]. The port is tried a few times,
+     * because it can stay busy for a moment after the app was stopped or
+     * updated. If it is still taken, the server is left out and only logged,
+     * because the exploit page also loads when the console asks for the
+     * phone by its address.
+     */
+    private fun startDnsIfPossible() {
+        val address = wifiAddress()
+        if (address == null) {
+            ServerState.log("The phone has no Wi-Fi address yet, so the DNS server is not started.")
+            return
+        }
+
+        var failure: Exception? = null
+        for (attempt in 1..DNS_ATTEMPTS) {
+            val redirector = DnsRedirector(ownAddress = address, log = ServerState::log)
+            try {
+                redirector.start(DNS_PORT)
+            } catch (e: Exception) {
+                failure = e
+                redirector.stop()
+                if (attempt < DNS_ATTEMPTS) {
+                    try {
+                        Thread.sleep(DNS_RETRY_MS.toLong())
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+            // The server is listening. It is kept so it is closed with the rest.
+            dns = redirector
+            ServerState.log("DNS server listening on port $DNS_PORT")
+            return
+        }
+
+        ServerState.log(
+            "Could not start the DNS server on port $DNS_PORT: ${failure?.message ?: "unknown error"}",
+        )
+        ServerState.log(
+            "The web server is starting without the DNS server. Another app on the phone may be using port $DNS_PORT.",
+        )
+    }
+
     /** Starts one server on the first of its ports that is free. */
-    private fun serveOn(server: AssetServer, ports: IntArray): Boolean =
+    private fun serveOn(server: AssetServer, ports: IntArray, name: String): Boolean =
         try {
             server.start(ports)
             true
         } catch (e: IOException) {
             server.stop()
+            ServerState.log("Could not start the $name server: ${e.message}")
             false
         }
 
@@ -350,6 +385,10 @@ class ServerService : Service() {
 
         /** The DNS server always uses the standard DNS port. */
         private const val DNS_PORT = 53
+
+        /** How often the DNS port is tried, and how long to wait between tries. */
+        private const val DNS_ATTEMPTS = 3
+        private const val DNS_RETRY_MS = 500
 
         /** Ports to try, in order. 80 is the usual web port, so the address
          * typed on the console needs no port number. */

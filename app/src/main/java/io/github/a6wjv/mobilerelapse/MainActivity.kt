@@ -26,6 +26,22 @@ class MainActivity : AppCompatActivity(), ServerState.Listener {
     private lateinit var logScroll: ScrollView
     private lateinit var toggleButton: Button
 
+    /**
+     * Android 17 and newer ask before the app may talk to devices on the local
+     * network, which is what the server does. Requested when Start is pressed.
+     */
+    private val requestLocalNetwork =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                startServer()
+            } else {
+                ServerState.log(
+                    "Local network access is not allowed, so the PS5 cannot reach this phone. " +
+                        "Allow it under Settings, Apps, Mobile Relapse, Permissions.",
+                )
+            }
+        }
+
     /** Asked for on Android 13 and newer before the server starts. */
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -89,6 +105,15 @@ class MainActivity : AppCompatActivity(), ServerState.Listener {
     }
 
     private fun startServerAfterPermissionCheck() {
+        // Android 17 and newer block the local network until the app is allowed
+        // to use it. On older versions the INTERNET permission is enough.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(this, "android.permission.ACCESS_LOCAL_NETWORK") !=
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            requestLocalNetwork.launch("android.permission.ACCESS_LOCAL_NETWORK")
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED

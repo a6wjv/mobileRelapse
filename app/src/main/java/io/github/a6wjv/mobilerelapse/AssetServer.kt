@@ -3,7 +3,6 @@ package io.github.a6wjv.mobilerelapse
 import android.content.res.AssetManager
 import java.io.IOException
 import java.io.OutputStream
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -16,10 +15,14 @@ import java.util.concurrent.RejectedExecutionException
  * folder. It copies what the project's serve.py does: "/" serves index.html,
  * the folders /src/, /offsets/ and /payloads/ are served, and any other
  * address is redirected to "/".
+ *
+ * The listener factory lets the same code serve HTTPS on port 443 as well as
+ * plain HTTP on port 80.
  */
 class AssetServer(
     private val assets: AssetManager,
     private val log: (String) -> Unit,
+    private val listenerFactory: (Int) -> ServerSocket = { port -> ServerSocket(port) },
 ) {
     private val clients: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     private val workers = Executors.newCachedThreadPool()
@@ -34,17 +37,22 @@ class AssetServer(
     fun start(ports: IntArray) {
         var failure: IOException? = null
         for (candidate in ports) {
-            val socket = ServerSocket()
+            val socket = try {
+                listenerFactory(candidate)
+            } catch (e: IOException) {
+                failure = e
+                null
+            } ?: continue
             try {
+                socket.soTimeout = 0
                 socket.reuseAddress = true
-                socket.bind(InetSocketAddress(candidate), 16)
                 listener = socket
                 port = candidate
                 log("Listening on port $candidate")
-                Thread({ acceptConnections() }, "server-accept").start()
+                Thread({ acceptConnections() }, "server-accept-$candidate").start()
                 return
             } catch (e: IOException) {
-                socket.close()
+                closeQuietly(socket)
                 failure = e
             }
         }
@@ -137,8 +145,7 @@ class AssetServer(
             assets.open(file).use { it.readBytes() }
         } catch (e: IOException) {
             log("$peer $method $path -> not found")
-            val message = "Not found: $path".toByteArray()
-            respond(out, method, "404 Not Found", emptyList(), "text/plain", message)
+            respond(out, method, "404 Not Found", emptyList(), "text/plain", "Not found: $path".toByteArray())
             return
         }
 
@@ -190,6 +197,14 @@ class AssetServer(
             "json" -> "application/json; charset=utf-8"
             else -> "application/octet-stream"
         }
+
+    private fun closeQuietly(socket: ServerSocket) {
+        try {
+            socket.close()
+        } catch (e: IOException) {
+            // Nothing left to do with a socket that will not close.
+        }
+    }
 
     private fun closeQuietly(socket: Socket) {
         try {

@@ -13,11 +13,22 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.ServerSocket
 import java.net.SocketException
+import java.security.KeyFactory
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Base64
 import java.util.Collections
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 
 /**
  * Keeps the web server alive while the app is in the background or the screen
@@ -25,7 +36,9 @@ import java.util.Collections
  * notification stays visible for as long as the server runs.
  */
 class ServerService : Service() {
-    private var server: AssetServer? = null
+    private var http: AssetServer? = null
+    private var https: AssetServer? = null
+    private var dns: DnsRedirector? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -37,7 +50,7 @@ class ServerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (server == null && !startServer()) {
+        if (http == null && !startServer()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -47,10 +60,7 @@ class ServerService : Service() {
     }
 
     override fun onDestroy() {
-        server?.stop()
-        server = null
-        wakeLock?.let { if (it.isHeld) it.release() }
-        wakeLock = null
+        stopEverything()
         ServerState.log("Server stopped")
         ServerState.update(ServerStatus())
         super.onDestroy()
@@ -62,17 +72,45 @@ class ServerService : Service() {
         stopSelf()
     }
 
-    /** Starts listening on the first free port. Returns false if none could be opened. */
+    /** Starts the DNS redirector, then HTTPS if a certificate is bundled, then HTTP. */
     private fun startServer(): Boolean {
-        val newServer = AssetServer(assets, ServerState::log)
-        try {
-            newServer.start(PORTS)
-        } catch (e: IOException) {
-            newServer.stop()
-            ServerState.log("Could not start the server: ${e.message}")
+        val address = wifiAddress()
+        if (address == null) {
+            ServerState.log("The phone has no Wi-Fi address, so the console cannot reach it.")
             return false
         }
-        server = newServer
+
+        val redirector = DnsRedirector(ownAddress = address, log = ServerState::log)
+        try {
+            redirector.start(DNS_PORT)
+        } catch (e: Exception) {
+            redirector.stop()
+            ServerState.log("Could not start the DNS server on port $DNS_PORT: ${e.message}")
+            return false
+        }
+        dns = redirector
+
+        val tlsFactory = tlsListenerFactory()
+        if (tlsFactory != null) {
+            val secure = AssetServer(assets, ServerState::log, tlsFactory)
+            if (!serveOn(secure, HTTPS_PORTS)) {
+                secure.stop()
+                stopEverything()
+                return false
+            }
+            https = secure
+        } else {
+            ServerState.log("cert.pem or key.pem is missing, so HTTPS is not served.")
+        }
+
+        val plain = AssetServer(assets, ServerState::log)
+        if (!serveOn(plain, HTTP_PORTS)) {
+            plain.stop()
+            stopEverything()
+            return false
+        }
+        http = plain
+
         keepAwake()
 
         // A quick inventory, so a missing file shows up at a glance.
@@ -80,13 +118,52 @@ class ServerService : Service() {
         ServerState.log(
             "Bundled files: ${count("payloads")} payloads, ${count("offsets")} offsets files, $scripts scripts",
         )
+        val port = (https ?: http)?.port ?: 0
         ServerState.update(
-            ServerStatus(running = true, port = newServer.port, addresses = reachableAddresses(newServer.port)),
+            ServerStatus(running = true, port = port, addresses = reachableAddresses(port)),
         )
         return true
     }
 
-    private fun count(folder: String): Int = assets.list(folder)?.size ?: 0
+    /** Starts one server on the first of its ports that is free. */
+    private fun serveOn(server: AssetServer, ports: IntArray): Boolean =
+        try {
+            server.start(ports)
+            true
+        } catch (e: IOException) {
+            server.stop()
+            false
+        }
+
+    private fun stopEverything() {
+        http?.stop()
+        http = null
+        https?.stop()
+        https = null
+        dns?.stop()
+        dns = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
+    /** The phone's address on Wi-Fi or Ethernet, which the console can reach over the router. */
+    private fun wifiAddress(): InetAddress? {
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (iface in Collections.list(interfaces)) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name ?: continue
+                val onLan = name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("ap")
+                if (!onLan) continue
+                for (address in Collections.list(iface.inetAddresses)) {
+                    if (address is Inet4Address && !address.isLinkLocalAddress) return address
+                }
+            }
+        } catch (e: SocketException) {
+            ServerState.log("Could not list network addresses: ${e.message}")
+        }
+        return null
+    }
 
     /**
      * The addresses other devices on the network can use to reach this phone.
@@ -95,8 +172,8 @@ class ServerService : Service() {
     private fun reachableAddresses(port: Int): List<String> {
         val result = mutableListOf<String>()
         try {
-            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces() ?: return result)
-            for (iface in interfaces) {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return result
+            for (iface in Collections.list(interfaces)) {
                 if (!iface.isUp || iface.isLoopback) continue
                 val suffix = if (port == 80) "" else ":$port"
                 for (address in Collections.list(iface.inetAddresses)) {
@@ -110,6 +187,104 @@ class ServerService : Service() {
         }
         return result
     }
+
+    /**
+     * Loads the certificate and key from the assets folder. Returns null if
+     * either is missing or cannot be read, in which case HTTPS is not served.
+     */
+    private fun tlsListenerFactory(): ((Int) -> ServerSocket)? {
+        val certPem: String
+        val keyPem: String
+        try {
+            certPem = assets.open("cert.pem").use { it.readBytes().toString(Charsets.ISO_8859_1) }
+            keyPem = assets.open("key.pem").use { it.readBytes().toString(Charsets.ISO_8859_1) }
+        } catch (e: IOException) {
+            return null
+        }
+
+        return try {
+            val certificates = CertificateFactory.getInstance("X.509")
+                .generateCertificates(ByteArrayInputStream(certPem.toByteArray(Charsets.ISO_8859_1)))
+            val keyDer = pemDer(keyPem)
+            val keyFactory = KeyFactory.getInstance("RSA")
+            val privateKey = try {
+                keyFactory.generatePrivate(PKCS8EncodedKeySpec(keyDer))
+            } catch (e: Exception) {
+                // The key is in PKCS#1 form (BEGIN RSA PRIVATE KEY). Wrap it.
+                keyFactory.generatePrivate(PKCS8EncodedKeySpec(pkcs1ToPkcs8(keyDer)))
+            }
+
+            val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
+            keyStore.load(null, null)
+            keyStore.setKeyEntry("relapse", privateKey, null, certificates.toTypedArray())
+
+            val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            managers.init(keyStore, null)
+            val context = SSLContext.getInstance("TLS")
+            context.init(managers.keyManagers, null, null)
+            val factory = context.serverSocketFactory
+            { port: Int -> factory.createServerSocket(port) }
+        } catch (e: Exception) {
+            ServerState.log("Could not load the bundled TLS certificate: ${e.message}")
+            null
+        }
+    }
+
+    /** Decodes the first PEM block in [text]. */
+    private fun pemDer(text: String): ByteArray {
+        val begin = text.indexOf("-----BEGIN")
+        val bodyStart = text.indexOf('\n', begin) + 1
+        val end = text.indexOf("-----END", bodyStart)
+        val body = if (begin >= 0 && end > bodyStart) {
+            text.substring(bodyStart, end)
+        } else {
+            text
+        }
+        return Base64.getMimeDecoder().decode(body)
+    }
+
+    /**
+     * Wraps a PKCS#1 RSA private key in the PKCS#8 envelope that Java's key
+     * reader expects. Both formats use the same encoding rules, so the wrapper
+     * is built around the size of the key that was given.
+     */
+    private fun pkcs1ToPkcs8(pkcs1: ByteArray): ByteArray {
+        val inner = ByteArrayOutputStream()
+        inner.write(byteArrayOf(0x02, 0x01, 0x00)) // version 0
+        // The AlgorithmIdentifier for rsaEncryption, followed by its NULL parameter.
+        inner.write(
+            byteArrayOf(
+                0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86.toByte(), 0x48.toByte(),
+                0x86.toByte(), 0xf7.toByte(), 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+            ),
+        )
+        writeLengthPrefixed(inner, 0x04, pkcs1.size)
+        inner.write(pkcs1)
+
+        val outer = ByteArrayOutputStream()
+        writeLengthPrefixed(outer, 0x30, inner.size())
+        outer.write(inner.toByteArray())
+        return outer.toByteArray()
+    }
+
+    /** Writes a DER tag followed by the length of what comes after it. */
+    private fun writeLengthPrefixed(out: ByteArrayOutputStream, tag: Int, length: Int) {
+        out.write(tag)
+        when {
+            length < 0x80 -> out.write(length)
+            length < 0x100 -> {
+                out.write(0x81)
+                out.write(length)
+            }
+            else -> {
+                out.write(0x82)
+                out.write(length ushr 8)
+                out.write(length and 0xff)
+            }
+        }
+    }
+
+    private fun count(folder: String): Int = assets.list(folder)?.size ?: 0
 
     /** Holds a partial wake lock so the phone keeps answering with the screen off. */
     private fun keepAwake() {
@@ -173,8 +348,12 @@ class ServerService : Service() {
         private const val CHANNEL_ID = "server"
         private const val ACTION_STOP = "io.github.a6wjv.mobilerelapse.STOP"
 
+        /** The DNS server always uses the standard DNS port. */
+        private const val DNS_PORT = 53
+
         /** Ports to try, in order. 80 is the usual web port, so the address
-         * typed on the PS5 needs no port number. */
-        private val PORTS = intArrayOf(80, 8000)
+         * typed on the console needs no port number. */
+        private val HTTP_PORTS = intArrayOf(80, 8000)
+        private val HTTPS_PORTS = intArrayOf(443, 8443)
     }
 }

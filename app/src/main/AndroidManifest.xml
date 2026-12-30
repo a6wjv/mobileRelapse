@@ -3,6 +3,9 @@
 
     <!-- The server hands files to the PS5 over the local network. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17 and newer: reaching devices on the local network needs the
+         user's permission. The app asks for it when Start is pressed. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Keeps the processor awake so the phone answers while the screen is off. -->

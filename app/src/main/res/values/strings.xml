@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Mobile Relapse</string>
+
+    <string name="status_stopped">Server is stopped</string>
+    <string name="status_running">Server is running on port %1$d</string>
+
+    <string name="start">Start server</string>
+    <string name="stop">Stop server</string>
+
+    <string name="hint_stopped">Press Start, then open the address shown here in the PS5 web browser. The phone and the PS5 must be on the same network.</string>
+    <string name="hint_running">Open this address in the PS5 web browser:</string>
+    <string name="hint_no_address">The phone has no network address. Connect it to the same network as the PS5 and press Start again.</string>
+
+    <string name="about">Credits and licences</string>
+    <string name="credits_text">The exploit files bundled in this app come from the Relapse project, created by ntfargo together with Sonic_Iso (kernel exploit), Jordy (WebKit exploit and kernel bug), ufm42 and Dr. Yenyen, and released under the MIT licence. Project page: https://github.com/ntfargo/Relapse-Exploit</string>
+    <string name="license_missing">The licence text is missing from this build. It is available at the project page above.</string>
+
+    <string name="notification_channel">Server status</string>
+    <string name="notification_starting">Starting the server</string>
+    <string name="notification_running">Serving the exploit page on port %1$d</string>
+</resources>

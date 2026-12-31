@@ -1,3 +1,4 @@
+// ===== app/src/main/java/io/github/a6wjv/mobilerelapse/MainActivity.kt =====
 package io.github.a6wjv.mobilerelapse
 
 import android.Manifest
@@ -27,17 +28,18 @@ class MainActivity : AppCompatActivity(), ServerState.Listener {
     private lateinit var toggleButton: Button
 
     /**
-     * Android 17 and newer ask before the app may talk to devices on the local
-     * network, which is what the server does. Requested when Start is pressed.
+     * Android 17 (API 37) and newer ask before the app may talk to devices on
+     * the local network, which is what the server does. Requested when Start
+     * is pressed. Older versions get local access from INTERNET alone.
      */
     private val requestLocalNetwork =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
-                startServer()
+                startServerAfterPermissionCheck()
             } else {
                 ServerState.log(
                     "Local network access is not allowed, so the PS5 cannot reach this phone. " +
-                        "Allow it under Settings, Apps, Mobile Relapse, Permissions.",
+                            "Allow it under Settings, Apps, Mobile Relapse, Permissions.",
                 )
             }
         }
@@ -105,18 +107,17 @@ class MainActivity : AppCompatActivity(), ServerState.Listener {
     }
 
     private fun startServerAfterPermissionCheck() {
-        // Android 17 and newer block the local network until the app is allowed
-        // to use it. On older versions the INTERNET permission is enough.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            ContextCompat.checkSelfPermission(this, "android.permission.ACCESS_LOCAL_NETWORK") !=
-                PackageManager.PERMISSION_GRANTED
+        // The permission only exists from Android 17 (API 37). On older
+        // versions checkSelfPermission() would always say no.
+        if (Build.VERSION.SDK_INT >= 37 &&
+            ContextCompat.checkSelfPermission(this, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestLocalNetwork.launch("android.permission.ACCESS_LOCAL_NETWORK")
+            requestLocalNetwork.launch(LOCAL_NETWORK)
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
+            PackageManager.PERMISSION_GRANTED
         ) {
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
@@ -144,5 +145,10 @@ class MainActivity : AppCompatActivity(), ServerState.Listener {
             .setMessage(getString(R.string.credits_text) + "\n\n" + licence)
             .setPositiveButton(android.R.string.ok, null)
             .show()
+    }
+
+    private companion object {
+        /** Not a compile-time constant on every SDK, so kept as a plain string. */
+        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

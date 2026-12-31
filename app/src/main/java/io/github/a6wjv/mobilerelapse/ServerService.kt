@@ -1,3 +1,4 @@
+// ===== app/src/main/java/io/github/a6wjv/mobilerelapse/ServerService.kt =====
 package io.github.a6wjv.mobilerelapse
 
 import android.app.Notification
@@ -9,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -36,10 +39,12 @@ import javax.net.ssl.SSLContext
  * notification stays visible for as long as the server runs.
  */
 class ServerService : Service() {
+    private val lock = Any()
     private var http: AssetServer? = null
     private var https: AssetServer? = null
     private var dns: DnsRedirector? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var starting = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,12 +55,7 @@ class ServerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (http == null && !startServer()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        // Refresh the notification now that the port is known.
-        goForeground()
+        startServerInBackground()
         return START_STICKY
     }
 
@@ -73,11 +73,41 @@ class ServerService : Service() {
     }
 
     /**
+     * Starts the server on a worker thread. Android's StrictMode throws
+     * NetworkOnMainThreadException (which carries no message) when the UDP
+     * forwarder calls DatagramSocket.connect() on the main thread, so the
+     * whole setup must stay off it.
+     */
+    private fun startServerInBackground() {
+        synchronized(lock) {
+            if (starting || http != null) return
+            starting = true
+        }
+        Thread({
+            val started = try {
+                startServer()
+            } finally {
+                synchronized(lock) { starting = false }
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (started) {
+                    // The port is known now, so the notification can say so.
+                    if (synchronized(lock) { http != null }) goForeground()
+                } else {
+                    stopSelf()
+                }
+            }
+        }, "server-start").start()
+    }
+
+    /**
      * Starts the web server, which must work, and the optional helpers around
      * it: the DNS server and HTTPS. A helper that cannot start is logged and
      * skipped instead of stopping the web server.
      */
-    private fun startServer(): Boolean {
+    private fun startServer(): Boolean = synchronized(lock) {
+        if (http != null) return@synchronized true
+
         startDnsIfPossible()
 
         val tlsFactory = tlsListenerFactory()
@@ -95,7 +125,7 @@ class ServerService : Service() {
         val plain = AssetServer(assets, ServerState::log)
         if (!serveOn(plain, HTTP_PORTS, "HTTP")) {
             stopEverything()
-            return false
+            return@synchronized false
         }
         http = plain
 
@@ -111,13 +141,13 @@ class ServerService : Service() {
         ServerState.update(
             ServerStatus(running = true, port = plain.port, addresses = reachableAddresses(plain.port)),
         )
-        return true
+        true
     }
 
     /**
      * Starts the DNS server on the first of its ports that opens. The standard
-     * port is 53, which is the only one the console can use. Port 5353 is the
-     * fallback, kept as a test port for when port 53 is refused.
+     * port is 53, which is the only one the console can use. Port 5353 is a
+     * diagnostic fallback for when port 53 is refused.
      */
     private fun startDnsIfPossible() {
         val address = wifiAddress()
@@ -126,16 +156,17 @@ class ServerService : Service() {
             return
         }
 
-        var failure: Exception? = null
+        val failures = mutableListOf<String>()
         for (port in DNS_PORTS) {
             ServerState.log("Trying the DNS server on port $port")
             val redirector = DnsRedirector(ownAddress = address, log = ServerState::log)
             try {
                 redirector.start(port)
             } catch (e: Exception) {
-                failure = e
                 redirector.stop()
-                ServerState.log("Port $port was refused: ${e.message}")
+                val reason = describe(e)
+                ServerState.log("Port $port was refused: $reason")
+                failures.add("$port: $reason")
                 continue
             }
             // The server is listening. It is kept so it is closed with the rest.
@@ -150,7 +181,7 @@ class ServerService : Service() {
         }
 
         ServerState.log(
-            "Could not start the DNS server on any port: ${failure?.message ?: "unknown error"}",
+            "Could not start the DNS server on any port: ${failures.joinToString("; ")}",
         )
         ServerState.log(
             "The web server is starting without the DNS server. Another app on the phone may be using port $DNS_PORT.",
@@ -162,13 +193,13 @@ class ServerService : Service() {
         try {
             server.start(ports)
             true
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             server.stop()
-            ServerState.log("Could not start the $name server: ${e.message}")
+            ServerState.log("Could not start the $name server: ${describe(e)}")
             false
         }
 
-    private fun stopEverything() {
+    private fun stopEverything() = synchronized(lock) {
         http?.stop()
         http = null
         https?.stop()
@@ -179,21 +210,34 @@ class ServerService : Service() {
         wakeLock = null
     }
 
+    /**
+     * True for the interfaces a console on the same Wi-Fi network can reach:
+     * Wi-Fi, Ethernet, hotspot and USB tethering. Cellular interfaces such as
+     * rmnet are left out because the console cannot route to them.
+     */
+    private fun isLanInterface(iface: NetworkInterface): Boolean {
+        if (!iface.isUp || iface.isLoopback) return false
+        val name = iface.name ?: return false
+        return name.startsWith("wlan") ||
+                name.startsWith("eth") ||
+                name.startsWith("ap") ||
+                name.startsWith("swlan") ||
+                name.startsWith("softap") ||
+                name.startsWith("rndis")
+    }
+
     /** The phone's address on Wi-Fi or Ethernet, which the console can reach over the router. */
     private fun wifiAddress(): InetAddress? {
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
             for (iface in Collections.list(interfaces)) {
-                if (!iface.isUp || iface.isLoopback) continue
-                val name = iface.name ?: continue
-                val onLan = name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("ap")
-                if (!onLan) continue
+                if (!isLanInterface(iface)) continue
                 for (address in Collections.list(iface.inetAddresses)) {
                     if (address is Inet4Address && !address.isLinkLocalAddress) return address
                 }
             }
         } catch (e: SocketException) {
-            ServerState.log("Could not list network addresses: ${e.message}")
+            ServerState.log("Could not list network addresses: ${describe(e)}")
         }
         return null
     }
@@ -207,16 +251,17 @@ class ServerService : Service() {
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return result
             for (iface in Collections.list(interfaces)) {
-                if (!iface.isUp || iface.isLoopback) continue
+                if (!isLanInterface(iface)) continue
                 val suffix = if (port == 80) "" else ":$port"
                 for (address in Collections.list(iface.inetAddresses)) {
                     if (address is Inet4Address && !address.isLinkLocalAddress) {
-                        result.add("http://${address.hostAddress}$suffix/")
+                        val url = "http://${address.hostAddress}$suffix/"
+                        if (!result.contains(url)) result.add(url)
                     }
                 }
             }
         } catch (e: SocketException) {
-            ServerState.log("Could not list network addresses: ${e.message}")
+            ServerState.log("Could not list network addresses: ${describe(e)}")
         }
         return result
     }
@@ -258,7 +303,7 @@ class ServerService : Service() {
             val factory = context.serverSocketFactory
             { port: Int -> factory.createServerSocket(port) }
         } catch (e: Exception) {
-            ServerState.log("Could not load the bundled TLS certificate: ${e.message}")
+            ServerState.log("Could not load the bundled TLS certificate: ${describe(e)}")
             null
         }
     }
@@ -376,6 +421,9 @@ class ServerService : Service() {
             .build()
     }
 
+    /** A short description of an error, even one that carries no message. */
+    private fun describe(e: Throwable): String = e.message ?: e.javaClass.simpleName
+
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "server"
@@ -384,8 +432,8 @@ class ServerService : Service() {
         /** The standard DNS port, which is the only one the console can use. */
         private const val DNS_PORT = 53
 
-        /** Ports to try for DNS, in order. Port 5353 is the fallback, kept as a
-         * test port for when port 53 is refused. */
+        /** Ports to try for DNS, in order. Port 5353 is a diagnostic fallback
+         * for when port 53 is refused, but the console cannot use it. */
         private val DNS_PORTS = intArrayOf(DNS_PORT, 5353)
 
         /** Ports to try, in order. 80 is the usual web port, so the address

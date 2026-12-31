@@ -115,9 +115,9 @@ class ServerService : Service() {
     }
 
     /**
-     * Starts the DNS server on port [DNS_PORT]. The standard DNS port is 53,
-     * but on this phone it was refused three times, so a different port is
-     * tried first and the standard one is kept as a fallback.
+     * Starts the DNS server on the first of its ports that opens. The standard
+     * port is 53, which is the only one the console can use. Port 5353 is the
+     * fallback, kept as a test port for when port 53 is refused.
      */
     private fun startDnsIfPossible() {
         val address = wifiAddress()
@@ -128,12 +128,14 @@ class ServerService : Service() {
 
         var failure: Exception? = null
         for (port in DNS_PORTS) {
+            ServerState.log("Trying the DNS server on port $port")
             val redirector = DnsRedirector(ownAddress = address, log = ServerState::log)
             try {
                 redirector.start(port)
             } catch (e: Exception) {
                 failure = e
                 redirector.stop()
+                ServerState.log("Port $port was refused: ${e.message}")
                 continue
             }
             // The server is listening. It is kept so it is closed with the rest.
@@ -148,7 +150,7 @@ class ServerService : Service() {
         }
 
         ServerState.log(
-            "Could not start the DNS server on port $DNS_PORT: ${failure?.message ?: "unknown error"}",
+            "Could not start the DNS server on any port: ${failure?.message ?: "unknown error"}",
         )
         ServerState.log(
             "The web server is starting without the DNS server. Another app on the phone may be using port $DNS_PORT.",
@@ -382,8 +384,8 @@ class ServerService : Service() {
         /** The standard DNS port, which is the only one the console can use. */
         private const val DNS_PORT = 53
 
-        /** Ports to try for DNS, in order. Port 5353 is reserved for DNS and is
-         * free on most phones, so it shows whether port 53 itself is the problem. */
+        /** Ports to try for DNS, in order. Port 5353 is the fallback, kept as a
+         * test port for when port 53 is refused. */
         private val DNS_PORTS = intArrayOf(DNS_PORT, 5353)
 
         /** Ports to try, in order. 80 is the usual web port, so the address

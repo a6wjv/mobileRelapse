@@ -6,7 +6,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -22,82 +21,82 @@ class DnsRedirector(
     private val log: (String) -> Unit,
     private val upstream: String = "8.8.8.8",
 ) {
-    private var socket: DatagramSocket? = null
-    private var forwarder: DatagramSocket? = null
+    private var listener: DatagramSocket? = null
+    private var resolver: DatagramSocket? = null
     private val workers = Executors.newFixedThreadPool(4)
     private val seenNames: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /**
      * Starts listening on the given port. The standard DNS port is 53.
      *
-     * The phone's own address is tried first, because that is the address the
-     * console sends its requests to. If that is refused, the wildcard address
-     * is tried, which covers every network interface at once.
+     * The wildcard address is tried first, with the port reuse setting on.
+     * That is the setup of the two runs in which port 53 opened on this phone.
+     * Every address that is refused is written to the log.
      */
     @Throws(IOException::class)
     fun start(port: Int) {
-        var failure: SocketException? = null
+        var failure: IOException? = null
         for (address in bindAddresses()) {
-            val listener = DatagramSocket(null)
+            var server: DatagramSocket? = null
+            var forwarder: DatagramSocket? = null
             try {
-                // The reuse flag is left off. It was turned on for every earlier
-                // attempt, and each of those was refused with EACCES.
-                listener.receiveBufferSize = RECEIVE_BUFFER_BYTES
-                listener.bind(InetSocketAddress(address, port))
-            } catch (e: SocketException) {
-                listener.close()
+                server = DatagramSocket(null)
+                server.reuseAddress = true
+                // A larger receive buffer, so a burst of questions is not dropped.
+                server.receiveBufferSize = RECEIVE_BUFFER_BYTES
+                server.bind(InetSocketAddress(address, port))
+                log("DNS socket bound to ${server.localSocketAddress}")
+
+                forwarder = DatagramSocket()
+                forwarder.connect(InetAddress.getByName(upstream), 53)
+                forwarder.soTimeout = UPSTREAM_TIMEOUT_MS
+            } catch (e: IOException) {
+                forwarder?.close()
+                server?.close()
+                log("Port $port on $address was refused: ${e.message}")
                 failure = e
                 continue
             }
-
-            val resolver = DatagramSocket()
-            try {
-                resolver.connect(InetAddress.getByName(upstream), 53)
-                resolver.soTimeout = UPSTREAM_TIMEOUT_MS
-            } catch (e: SocketException) {
-                resolver.close()
-                listener.close()
-                throw e
-            }
-
-            socket = listener
-            forwarder = resolver
+            // The port is open. One listener and one resolver are kept, and
+            // both are closed by stop().
+            listener = server
+            resolver = forwarder
             Thread({ run() }, "dns-accept").start()
-
-            // Report where the port was opened, so the log shows what other
-            // devices should be able to reach.
-            log("DNS socket bound to ${listener.localSocketAddress}")
             return
         }
-        throw failure ?: SocketException("DNS port $port could not be opened")
+        val reason = failure
+        if (reason != null) throw reason
+        throw IOException("DNS port $port could not be opened")
     }
 
-    /** Stops listening. */
+    /** Stops listening and closes the resolver socket. */
     fun stop() {
-        socket?.close()
-        socket = null
-        forwarder?.close()
-        forwarder = null
+        listener?.close()
+        listener = null
+        resolver?.close()
+        resolver = null
         workers.shutdownNow()
     }
+
+    /** The addresses to try when opening the port, in order. */
     private fun bindAddresses(): List<InetAddress> {
         val result = mutableListOf<InetAddress>()
-        if (!ownAddress.isAnyLocalAddress) result.add(ownAddress)
         result.add(InetAddress.getByName("0.0.0.0"))
-        result.add(InetAddress.getByName("::"))
+        if (!ownAddress.isAnyLocalAddress) result.add(ownAddress)
         return result
     }
+
     private fun run() {
-        val listener = socket ?: return
+        val server = listener ?: return
         val buffer = ByteArray(BUFFER_BYTES)
         var errors = 0
-        while (!listener.isClosed) {
+        while (!server.isClosed) {
             val packet = try {
                 val p = DatagramPacket(buffer, buffer.size)
-                listener.receive(p)
+                server.receive(p)
                 p
             } catch (e: IOException) {
-                if (listener.isClosed) return
+                if (server.isClosed) return
                 // A dropped or malformed packet. Reported a few times, so a
                 // flood does not fill the log.
                 if (errors++ < MAX_RECEIVE_ERRORS) log("DNS receive error: ${e.message}")
@@ -110,24 +109,24 @@ class DnsRedirector(
             // in the log instead of disappearing.
             log("DNS packet from ${client.address}:${client.port}, ${query.size} bytes")
             try {
-                workers.execute { serve(listener, client, query) }
+                workers.execute { serve(server, client, query) }
             } catch (e: RejectedExecutionException) {
                 return
             }
         }
     }
 
-    private fun serve(listener: DatagramSocket, client: InetSocketAddress, query: ByteArray) {
-        // One thread at a time, because the upstream socket is shared and its
+    private fun serve(server: DatagramSocket, client: InetSocketAddress, query: ByteArray) {
+        // One thread at a time, because the resolver socket is shared and its
         // reply could otherwise be read as the answer to another question.
         val reply = synchronized(this) { answer(query) }
         if (reply == null) {
             log("DNS packet from ${client.address} was not answered")
             return
         }
-        if (listener.isClosed) return
+        if (server.isClosed) return
         try {
-            listener.send(DatagramPacket(reply, reply.size, client))
+            server.send(DatagramPacket(reply, reply.size, client))
             log("DNS replied to ${client.address} (${reply.size} bytes)")
         } catch (e: IOException) {
             log("DNS reply failed: ${e.message}")
@@ -162,16 +161,16 @@ class DnsRedirector(
      * the console's own ID.
      */
     private fun forward(query: ByteArray): ByteArray? {
-        val resolver = forwarder ?: return null
+        val upstreamSocket = resolver ?: return null
         val id = read16(query, 0)
         try {
-            resolver.send(DatagramPacket(query, query.size))
+            upstreamSocket.send(DatagramPacket(query, query.size))
             // The resolver's reply may take the place of an earlier one, so
             // replies are read until one matches this question.
             for (attempt in 0 until FORWARD_ATTEMPTS) {
                 val buffer = ByteArray(BUFFER_BYTES)
                 val packet = DatagramPacket(buffer, buffer.size)
-                resolver.receive(packet)
+                upstreamSocket.receive(packet)
                 if (packet.length >= HEADER_BYTES && read16(buffer, 0) == id) {
                     return buffer.copyOfRange(0, packet.length)
                 }

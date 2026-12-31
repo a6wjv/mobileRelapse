@@ -115,11 +115,9 @@ class ServerService : Service() {
     }
 
     /**
-     * Starts the DNS server on port [DNS_PORT]. The port is tried a few times,
-     * because it can stay busy for a moment after the app was stopped or
-     * updated. If it is still taken, the server is left out and only logged,
-     * because the exploit page also loads when the console asks for the
-     * phone by its address.
+     * Starts the DNS server on port [DNS_PORT]. The standard DNS port is 53,
+     * but on this phone it was refused three times, so a different port is
+     * tried first and the standard one is kept as a fallback.
      */
     private fun startDnsIfPossible() {
         val address = wifiAddress()
@@ -129,25 +127,23 @@ class ServerService : Service() {
         }
 
         var failure: Exception? = null
-        for (attempt in 1..DNS_ATTEMPTS) {
+        for (port in DNS_PORTS) {
             val redirector = DnsRedirector(ownAddress = address, log = ServerState::log)
             try {
-                redirector.start(DNS_PORT)
+                redirector.start(port)
             } catch (e: Exception) {
                 failure = e
                 redirector.stop()
-                if (attempt < DNS_ATTEMPTS) {
-                    try {
-                        Thread.sleep(DNS_RETRY_MS.toLong())
-                    } catch (interrupted: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
-                }
+                continue
             }
             // The server is listening. It is kept so it is closed with the rest.
             dns = redirector
-            ServerState.log("DNS server listening on port $DNS_PORT")
+            if (port == DNS_PORT) {
+                ServerState.log("DNS server listening on port $port")
+            } else {
+                ServerState.log("DNS server listening on port $port, which the console cannot use")
+                ServerState.log("Port $DNS_PORT was refused, so the console keeps its own DNS setting.")
+            }
             return
         }
 
@@ -383,12 +379,12 @@ class ServerService : Service() {
         private const val CHANNEL_ID = "server"
         private const val ACTION_STOP = "io.github.a6wjv.mobilerelapse.STOP"
 
-        /** The DNS server always uses the standard DNS port. */
+        /** The standard DNS port, which is the only one the console can use. */
         private const val DNS_PORT = 53
 
-        /** How often the DNS port is tried, and how long to wait between tries. */
-        private const val DNS_ATTEMPTS = 3
-        private const val DNS_RETRY_MS = 500
+        /** Ports to try for DNS, in order. Port 5353 is reserved for DNS and is
+         * free on most phones, so it shows whether port 53 itself is the problem. */
+        private val DNS_PORTS = intArrayOf(DNS_PORT, 5353)
 
         /** Ports to try, in order. 80 is the usual web port, so the address
          * typed on the console needs no port number. */

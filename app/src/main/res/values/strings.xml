@@ -1,21 +1,27 @@
 <resources>
     <string name="app_name">Mobile Relapse</string>
-
     <string name="status_stopped">Server is stopped</string>
     <string name="status_running">Server is running on port %1$d</string>
-
     <string name="start">Start server</string>
     <string name="stop">Stop server</string>
-
     <string name="hint_stopped">Press Start, then open the address shown here in the PS5 web browser. The phone and the PS5 must be on the same network.</string>
     <string name="hint_running">Open this address in the PS5 web browser:</string>
     <string name="hint_no_address">The phone has no network address. Connect it to the same network as the PS5 and press Start again.</string>
-
     <string name="about">Credits and licences</string>
-    <string name="credits_text">The exploit files bundled in this app come from the Relapse project, created by ntfargo together with Sonic_Iso (kernel exploit), Jordy (WebKit exploit and kernel bug), ufm42 and Dr. Yenyen, and released under the MIT licence. Project page: https://github.com/ntfargo/Relapse-Exploit</string>
-    <string name="license_missing">The licence text is missing from this build. It is available at the project page above.</string>
-
+    <string name="credits_text">PS5 WebKit Autoloader v0.9.1 by itsPLK; Wobkot by ufm42; Relapse by soniciso1 and ntfargo; ps5-webkit-remote-loader by itsPLK; elfldr by john-tornblom. Payload Manager v0.6.7 by itsPLK is bundled in the unified autoloader. Full licence texts travel with the bundled files (LICENSE and licenses/).</string>
+    <string name="license_missing">The licence text is missing from this build.</string>
     <string name="notification_channel">Server status</string>
     <string name="notification_starting">Starting the server</string>
     <string name="notification_running">Serving the exploit page on port %1$d</string>
+    <string name="terminal_button">Terminal / console</string>
+    <string name="terminal_title">Terminal</string>
+    <string name="terminal_app">App</string>
+    <string name="terminal_root">Root (su)</string>
+    <string name="terminal_dns">dns-service</string>
+    <string name="terminal_run">Send</string>
+    <string name="terminal_input_hint">Enter command</string>
+    <string name="terminal_profile">Shell: %1$s</string>
+    <string name="terminal_help">Built-in console using bundled BusyBox (no Termux needed). cd is remembered; plain cd goes to HOME. Try: id, pwd, cd /sdcard, ls, busybox --list, help.</string>
+    <string name="wbrowser_dependency">PS5 dependency: the exploit chain works only if InternetBrowser-PS5.pkg from https://github.com/ps5xploit/WBrowser is already installed on the PS5.</string>
+    <string name="dns_port_53_help">Port 53 is a privileged port. The user must run the server either as root or as dns-service to run the server on port 53 and access the WebKit exploit on the PS5 in Settings &gt; Guide &amp; Tips, Health &amp; Safety, and Other Information &gt; Guide and Tips &gt; User\'s Guide. Termux example (https://github.com/termux/termux-app):\ntsu\nuseradd -r -s /bin/false dns-service\nsetcap \'cap_net_bind_service=+ep\' /path/to/dns-binary\nsudo -u dns-service /path/to/dns-binary</string>
 </resources>

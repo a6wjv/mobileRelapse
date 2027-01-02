@@ -1,0 +1,23 @@
+Mobile Relapse bundled assets
+================================
+
+PS5 WebKit Autoloader v0.9.1 (frontend page and payloads): itsPLK
+  https://github.com/itsPLK/ps5-webkit-autoloader
+PS5 WebKit Remote Loader v0.3.2: itsPLK
+  https://github.com/itsPLK/ps5-webkit-remote-loader
+Wobkot 728f988: ufm42
+  https://github.com/ufm42/wobkot
+Relapse: soniciso1, ntfargo and contributors
+ps5-elfldr v0.28.1-8e1af35: itsPLK / ps5-payload-dev
+PS5 Unified Autoloader v0.1.9-e026df9 (bundles Payload Manager v0.6.7): itsPLK
+  https://github.com/itsPLK/ps5-unified-autoloader
+
+Licences
+--------
+LICENSE                         GNU GPL v3 (PS5 WebKit Autoloader)
+licenses/remote-loader-MIT.txt  MIT (ps5-webkit-remote-loader)
+licenses/wobkot-MIT.txt         MIT (Wobkot)
+
+Standalone fallback payload
+---------------------------
+payloads/pldmgr.elf             Payload Manager v0.6.7

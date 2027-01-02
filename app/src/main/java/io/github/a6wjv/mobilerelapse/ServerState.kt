@@ -5,57 +5,69 @@ import android.os.Looper
 import android.text.format.DateFormat
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** What the server is doing right now. */
 data class ServerStatus(
     val running: Boolean = false,
-    /** The port being listened on, or 0 when the server is stopped. */
     val port: Int = 0,
-    /** Addresses other devices can use to reach this phone, one per line. */
     val addresses: List<String> = emptyList(),
 )
 
-/**
- * The meeting point between the service, which runs the server, and the
- * activity, which shows what it is doing. Both live in the same process.
- * Everything here is handled on the main thread; log lines arriving from
- * the server's own threads are handed over first.
- */
+/** Log storage with optional per-line colors for the startup identity block. */
 object ServerState {
-    private const val MAX_LINES = 400
+    enum class Color { WHITE, GREEN, YELLOW, RED }
+
+    private const val MAX_LINES = 500
+    private const val REPEAT_WINDOW_MS = 2_000L
+
     private val main = Handler(Looper.getMainLooper())
     private val lines = ArrayList<String>()
+    private val colors = ArrayList<Color>()
     private val listeners = CopyOnWriteArrayList<Listener>()
+    private var lastMessage: String? = null
+    private var lastStamp: String = ""
+    private var lastLoggedAt: Long = 0L
+    private var repeatCount: Int = 1
 
     var status = ServerStatus()
         private set
 
-    /** The whole log, as one block of text. */
     val logText: String
         get() = lines.joinToString("\n")
 
-    interface Listener {
-        /** Called on the main thread whenever the status or the log changes. */
-        fun refresh()
-    }
+    val logColors: List<Color>
+        get() = colors.toList()
 
-    fun addListener(listener: Listener) {
-        listeners.add(listener)
-        listener.refresh()
-    }
+    interface Listener { fun refresh() }
 
-    fun removeListener(listener: Listener) {
-        listeners.remove(listener)
-    }
+    fun addListener(listener: Listener) { listeners.add(listener); listener.refresh() }
+    fun removeListener(listener: Listener) { listeners.remove(listener) }
 
     fun update(status: ServerStatus) = onMain {
         this.status = status
         listeners.forEach { it.refresh() }
     }
 
-    fun log(message: String) = onMain {
-        val time = DateFormat.format("HH:mm:ss", System.currentTimeMillis())
+    fun log(message: String) = log(message, Color.WHITE)
+
+    fun log(message: String, color: Color) = onMain {
+        val now = System.currentTimeMillis()
+        if (message == lastMessage && now - lastLoggedAt <= REPEAT_WINDOW_MS && lines.isNotEmpty()) {
+            repeatCount++
+            lastLoggedAt = now
+            lines[lines.lastIndex] = "$lastStamp  $message (x$repeatCount)"
+            listeners.forEach { it.refresh() }
+            return@onMain
+        }
+        val time = DateFormat.format("HH:mm:ss", now).toString()
+        lastMessage = message
+        lastStamp = time
+        lastLoggedAt = now
+        repeatCount = 1
         lines.add("$time  $message")
-        while (lines.size > MAX_LINES) lines.removeAt(0)
+        colors.add(color)
+        while (lines.size > MAX_LINES) {
+            lines.removeAt(0)
+            colors.removeAt(0)
+        }
         listeners.forEach { it.refresh() }
     }
 

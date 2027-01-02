@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.Exec
+
 plugins {
     alias(libs.plugins.android.application)
 }
@@ -12,9 +14,8 @@ android {
         applicationId = "io.github.a6wjv.mobilerelapse"
         minSdk = 24
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.2"
-
+        versionCode = 5
+        versionName = "1.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -30,6 +31,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+tasks.register<Exec>("syncAutoloaderAssets") {
+    group = "assets"
+    description = "Download and stage the pinned PS5 WebKit Autoloader page and payloads."
+    workingDir = rootProject.projectDir
+    commandLine("python3", "tools/sync_assets.py")
 }
 
 dependencies {

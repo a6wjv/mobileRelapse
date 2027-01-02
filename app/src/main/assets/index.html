@@ -2,21 +2,37 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <title>PS5-Relapse</title>
-  <style>
-    html, body {
-      background: #060606;
-      color: #fff;
-    }
-  </style>
+  <title>WebKit Autoloader v0.9.1 by PLK (built 2027-01-01 07:39:16 UTC)</title>
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <div id="console"></div>
-  <script src="./src/firmware.js"></script>
-  <script src="./src/main.js"></script>
-  <script src="./src/rop.js"></script>
-  <script src="./src/utils/syscalls.js"></script>
+  <div id="hud">
+    <div id="hud-addr" style="display: none;"></div>
+    <div id="hud-fw">FW --</div>
+  </div>
+
+  <script src="./src/wobkot_bootstrap.js"></script>
+  <script src="./vendor/wobkot/src/misc.js"></script>
+  <script src="./vendor/wobkot/src/ps5/impl.js"></script>
+  <script src="./vendor/wobkot/src/userland.js"></script>
+  <script src="./src/wobkot_adapter.js"></script>
+  <script>
+    window.WKAL_PAGE = { version: "0.9.1", buildTime: "2027-01-01 07:39:16 UTC" };
+    window.LOADER_CONFIG = {
+      ELFLDR_ELF: "shared/elfldr-ps5-v0.28.1-8e1af35.elf"
+    };
+    window.STANDALONE = {
+      title: "WebKit Autoloader v0.9.1 by PLK (built 2027-01-01 07:39:16 UTC)",
+      modular: true,
+      payloads: [
+        { name: "autoloader.js", url: "payloads/autoloader.js", args: ["ps5-unified-autoloader-v0.1.9-e026df9.elf"] }
+      ]
+    };
+  </script>
+  <script src="./app.js"></script>
   <script type="module" src="./src/site.js"></script>
 </body>
 </html>

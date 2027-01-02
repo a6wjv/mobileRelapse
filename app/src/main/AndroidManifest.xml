@@ -1,20 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- The server hands files to the PS5 over the local network. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Android 17 and newer: reaching devices on the local network needs the
-         user's permission. The app asks for it when Start is pressed. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- Keeps the processor awake so the phone answers while the screen is off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Android 13 and newer only show the server notification with this. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
+        android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -29,7 +25,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Runs the server while the app is in the background or the screen is off. -->
         <service
             android:name=".ServerService"
             android:exported="false"

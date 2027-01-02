@@ -131,10 +131,12 @@ Note: the release build type has no `signingConfig`, so the release APK is
 unsigned and must be signed before installing on a phone.
 
 The bundled assets are committed to the repository, so no asset script is
-needed to build. `tools/sync_assets.py` and `tools/download_busybox.py` are
-referenced by the `syncAutoloaderAssets` Gradle task and by older notes, but
-are **not present in this repository**; that task will fail if invoked until
-the scripts are added back.
+needed to build. `python3 tools/sync_assets.py` re-fetches them from the pinned
+upstream revisions (WebKit Autoloader v0.9.1, remote-loader 1d866c4, wobkot
+728f988); `--check` verifies the committed files without writing. The
+`syncAutoloaderAssets` Gradle task runs the same script. The older
+`tools/download_busybox.py` helper is not in the repo; the BusyBox binary is
+committed under `assets/busybox` and `jniLibs/arm64-v8a/libbusybox.so`.
 
 ## Project layout
 
